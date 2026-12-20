@@ -25,6 +25,7 @@ go install github.com/sunary/sqlize/cmd@latest
 sqlize diff --from migrations --to models
 sqlize plan
 sqlize generate add_users_email
+sqlize baseline --db $DSN
 sqlize status --db $DSN
 ```
 
@@ -33,11 +34,12 @@ sqlize status --db $DSN
 | `diff` | 打印两个来源之间的迁移 SQL |
 | `plan` | 打印结构化变更 |
 | `generate` | 写入下一组顺序 up/down 文件 |
-| `status` | 报告版本、校验和、待执行变更和漂移 |
+| `baseline` | 把线上数据库快照为第一份迁移 |
+| `status` | 在一份报告中对比 models、migrations 和 `--db` |
 
-`models` 是一个 SQL 文件或包含 `.sql` 的目录。`migrations` 是迁移目录。`status --db` 会把线上数据库与该目录对比。
+`models` 可以是导出结构体的 Go 包、一个 SQL 文件，或包含 `.sql` 的目录。`migrations` 是迁移目录。`status` 会报告版本和校验和，并对比所有可用组合：models 与 migrations（`pending`）、数据库与 migrations（`database_drift`）、models 与数据库（`models_database`）。
 
-常用参数：`--dialect mysql|postgres|sqlite|sqlserver`、`--migrations`、`--models`、`--db`。
+常用参数：`--dialect mysql|postgres|sqlite|sqlserver`、`--migrations`、`--models`、`--db`、`--layout migrate|goose`。
 
 ## 库用法
 
@@ -83,6 +85,7 @@ func main() {
 | `FromSQLPath` | SQL 文件或目录 |
 | `FromMigrationFolder` | 迁移历史 |
 | `FromDatabase` | 线上数据库 |
+| `Baseline` | 把线上数据库快照为第一份迁移 |
 
 ### 版本
 
@@ -93,7 +96,41 @@ func main() {
 - `WriteMigration(name)` 写入 `000001_name.up.sql` / `.down.sql`
 - `DetectDrift()` 在记录的校验和与重放结果不一致时返回 `ErrSchemaDrift`
 
-文件兼容 `golang-migrate/migrate`。版本信息保存在 `schema_migrations(version, dirty)`。
+默认文件使用 `golang-migrate/migrate` 布局：`000001_name.up.sql` 和 `000001_name.down.sql`。版本信息保存在 `schema_migrations(version, dirty)`。
+
+## 接入 golang-migrate
+
+先生成 migrate 文件，再用 `migrate` 执行：
+
+```bash
+sqlize generate add_users_email
+migrate -path migrations -database $DSN up
+```
+
+库默认也写入同一布局：
+
+```golang
+sqlLatest.WriteMigration("add_users_email")
+```
+
+## 接入 goose
+
+使用 `--layout goose` 或 `sqlize.WithGoose()` 写入 goose 文件：
+
+```bash
+sqlize generate add_users_email --layout goose
+goose -dir migrations mysql $DSN up
+```
+
+```golang
+latest := sqlize.NewSqlize(
+	sqlize.WithMigrationFolder("migrations/"),
+	sqlize.WithGoose(),
+)
+latest.WriteMigration("add_users_email")
+```
+
+Goose 文件名为 `000001_add_users_email.sql`，内容包含 `-- +goose Up` / `-- +goose Down`。版本由 goose 记录在 `goose_db_version`，因此这些文件不写入 `schema_migrations` SQL。`FromMigrationFolder` 可以读取两种布局。
 
 ## 选项
 

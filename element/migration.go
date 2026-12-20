@@ -3,6 +3,7 @@ package element
 import (
 	"crypto/md5"
 	"encoding/binary"
+	"sort"
 	"strings"
 
 	"github.com/pingcap/tidb/pkg/parser/ast"
@@ -294,6 +295,7 @@ func (m Migration) HashValue() int64 {
 	for i := range m.Tables {
 		tbs[i] = m.Tables[i].hashValue()
 	}
+	sort.Strings(tbs)
 
 	strHash := strings.Join(tbs, ";")
 	hash := md5.Sum([]byte(strHash))

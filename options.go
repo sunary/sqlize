@@ -7,6 +7,7 @@ type sqlizeOptions struct {
 	migrationUpSuffix   string
 	migrationDownSuffix string
 	migrationTable      string
+	goose               bool
 
 	sqlTag           string
 	dialect          sqltemplates.SqlDialect
@@ -54,6 +55,13 @@ func WithMigrationSuffix(upSuffix, downSuffix string) SqlizeOption {
 func WithMigrationTable(table string) SqlizeOption {
 	return newFuncSqlizeOption(func(o *sqlizeOptions) {
 		o.migrationTable = table
+	})
+}
+
+// WithGoose writes goose SQL migrations: 000001_name.sql with -- +goose Up/Down.
+func WithGoose() SqlizeOption {
+	return newFuncSqlizeOption(func(o *sqlizeOptions) {
+		o.goose = true
 	})
 }
 

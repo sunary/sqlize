@@ -51,7 +51,7 @@ func (s Sqlize) NextVersion() int64 {
 
 // CurrentVersion returns the latest sequential version and recorded checksum.
 func (s Sqlize) CurrentVersion() (MigrationVersion, error) {
-	files, err := utils.ListPath(s.migrationFolder, s.migrationUpSuffix)
+	files, err := s.migrationFiles()
 	if err != nil {
 		return MigrationVersion{}, err
 	}
@@ -91,12 +91,16 @@ func (s Sqlize) DetectDrift() error {
 		return nil
 	}
 
-	replayed := NewSqlize(
+	opts := []SqlizeOption{
 		WithMigrationFolder(s.migrationFolder),
 		WithMigrationSuffix(s.migrationUpSuffix, s.migrationDownSuffix),
 		WithMigrationTable(s.migrationTable),
 		dialectSqlizeOption(s.dialect),
-	)
+	}
+	if s.goose {
+		opts = append(opts, WithGoose())
+	}
+	replayed := NewSqlize(opts...)
 	if err := replayed.FromMigrationFolder(); err != nil {
 		return err
 	}
