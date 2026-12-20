@@ -1,16 +1,21 @@
 package sqlize
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 
 	_ "github.com/pingcap/tidb/pkg/parser/test_driver"
 	"github.com/sunary/sqlize/element"
 	"github.com/sunary/sqlize/export/avro"
 	"github.com/sunary/sqlize/export/mermaidjs"
+	"github.com/sunary/sqlize/inspect"
 	"github.com/sunary/sqlize/sqlbuilder"
 	"github.com/sunary/sqlize/sqlparser"
 	"github.com/sunary/sqlize/sqltemplates"
@@ -132,6 +137,86 @@ func (s *Sqlize) FromMigrationFolder() error {
 	s.parser.ForgetTable(s.migrationTable)
 	s.rememberChecksum()
 	return nil
+}
+
+// FromSQLPath load schema from a SQL file or a folder of .sql files.
+func (s *Sqlize) FromSQLPath(path string) error {
+	files, err := sqlFiles(path)
+	if err != nil {
+		return err
+	}
+
+	for _, file := range files {
+		content, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		if err := s.FromString(string(content)); err != nil {
+			return err
+		}
+	}
+
+	s.parser.ForgetTable(s.migrationTable)
+	s.rememberChecksum()
+	return nil
+}
+
+// FromDatabase load schema from a live database.
+func (s *Sqlize) FromDatabase(db *sql.DB) error {
+	stmts, err := inspect.SchemaSQL(context.Background(), db, s.dialect)
+	if err != nil {
+		return err
+	}
+
+	for _, stmt := range stmts {
+		if err := s.FromString(stmt); err != nil {
+			return err
+		}
+	}
+
+	s.parser.ForgetTable(s.migrationTable)
+	s.rememberChecksum()
+	return nil
+}
+
+// DatabaseVersion reads the applied migration version from a live database.
+func (s Sqlize) DatabaseVersion(db *sql.DB) (MigrationVersion, error) {
+	version, dirty, err := inspect.Version(context.Background(), db, s.dialect, s.migrationTable)
+	if err != nil {
+		return MigrationVersion{}, err
+	}
+	return MigrationVersion{Version: version, Dirty: dirty}, nil
+}
+
+func sqlFiles(path string) ([]string, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return []string{path}, nil
+	}
+
+	entries, err := os.ReadDir(path)
+	if err != nil {
+		return nil, err
+	}
+
+	files := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || strings.HasPrefix(name, ".") {
+			continue
+		}
+		if strings.HasSuffix(name, ".down.sql") {
+			continue
+		}
+		if strings.HasSuffix(name, ".sql") {
+			files = append(files, filepath.Join(path, name))
+		}
+	}
+	sort.Strings(files)
+	return files, nil
 }
 
 // HashValue returns the current schema checksum.

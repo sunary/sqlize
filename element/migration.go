@@ -55,14 +55,29 @@ func (m *Migration) AddTable(tb Table) {
 func (m *Migration) ForgetTable(tbName string) {
 	id := m.getIndexTable(tbName)
 	if id == -1 {
+		want := normalizeIdent(tbName)
+		for i := range m.Tables {
+			if normalizeIdent(m.Tables[i].Name) == want {
+				id = i
+				break
+			}
+		}
+	}
+	if id == -1 {
 		return
 	}
 
+	name := m.Tables[id].Name
 	m.Tables = append(m.Tables[:id], m.Tables[id+1:]...)
+	delete(m.tableIndexes, name)
 	delete(m.tableIndexes, tbName)
 	for i := id; i < len(m.Tables); i++ {
 		m.tableIndexes[m.Tables[i].Name] = i
 	}
+}
+
+func normalizeIdent(name string) string {
+	return strings.Trim(name, "`\"[]")
 }
 
 // RemoveTable ...
