@@ -1,0 +1,8 @@
+erDiagram
+ PERSON {
+  int(11) id PK
+  varchar(64) name
+  int(11) age
+  tinyint(1) is_female
+  datetime created_at
+ }

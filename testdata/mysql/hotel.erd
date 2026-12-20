@@ -1,0 +1,10 @@
+erDiagram
+ HOTEL {
+  int(11) id PK
+  text name
+  datetime grand_opening
+  datetime created_at
+  datetime updated_at
+  datetime base_created_at
+  datetime base_updated_at
+ }

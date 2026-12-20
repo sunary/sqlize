@@ -1,0 +1,1 @@
+ALTER TABLE hotel DROP COLUMN star;
