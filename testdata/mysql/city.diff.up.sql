@@ -1,0 +1,2 @@
+ALTER TABLE city DROP COLUMN code;
+ALTER TABLE city ADD COLUMN name text AFTER id;

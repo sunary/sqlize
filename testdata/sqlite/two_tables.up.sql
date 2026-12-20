@@ -1,0 +1,4 @@
+CREATE TABLE "table_a" (
+ "id"   INTEGER PRIMARY KEY AUTOINCREMENT,
+ "name" TEXT NOT NULL
+);

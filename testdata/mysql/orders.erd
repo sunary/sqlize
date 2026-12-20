@@ -1,0 +1,12 @@
+erDiagram
+ ORDERS {
+  varchar(255) client_id
+  varchar(255) country
+  varchar(255) email FK
+  datetime created_at
+  datetime updated_at
+ }
+ USER {
+  text email
+ }
+ ORDERS }o--|| USER: email

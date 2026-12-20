@@ -1,0 +1,2 @@
+ALTER TABLE city ADD COLUMN code varchar(3) FIRST;
+ALTER TABLE city DROP COLUMN name;
