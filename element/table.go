@@ -423,7 +423,8 @@ func (t Table) hashValue() string {
 		return idxs[i] < idxs[j]
 	})
 
-	strHash := strings.Join(append(cols, idxs...), ";")
+	parts := append([]string{normalizeIdent(t.Name)}, cols...)
+	strHash := strings.Join(append(parts, idxs...), ";")
 	hash := md5.Sum([]byte(strHash))
 	return hex.EncodeToString(hash[:])
 }

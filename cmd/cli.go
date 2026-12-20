@@ -21,6 +21,7 @@ type config struct {
 	from       string
 	to         string
 	db         string
+	layout     string
 	down       bool
 	comment    bool
 }
@@ -39,6 +40,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdPlan(args[1:], stdout)
 	case "generate":
 		err = cmdGenerate(args[1:], stdout)
+	case "baseline":
+		err = cmdBaseline(args[1:], stdout)
 	case "status":
 		err = cmdStatus(args[1:], stdout)
 	default:
@@ -58,13 +61,16 @@ Usage:
   sqlize diff --from migrations --to models
   sqlize plan
   sqlize generate add_users_email
+  sqlize baseline --db $DSN
   sqlize status --db $DSN
+  sqlize generate add_users_email --layout goose
 
 Commands:
   diff       print migration SQL between two sources
   plan       print structured schema changes
   generate   write the next sequential migration files
-  status     report version, checksum, pending changes, and drift
+  baseline   snapshot a live database into the first migration
+  status     compare models, migrations, and --db in one report
 `
 }
 
@@ -140,6 +146,40 @@ func cmdGenerate(args []string, stdout io.Writer) error {
 	return nil
 }
 
+func cmdBaseline(args []string, stdout io.Writer) error {
+	cfg, rest, err := parseConfigRest("baseline", args, false)
+	if err != nil {
+		return err
+	}
+	cfg = inferDialect(cfg)
+	if cfg.db == "" {
+		return errors.New("baseline requires --db")
+	}
+	if len(rest) > 1 {
+		return fmt.Errorf("unexpected arguments: %s", strings.Join(rest, " "))
+	}
+
+	name := "baseline"
+	if len(rest) == 1 {
+		name = rest[0]
+	}
+
+	db, dialect, err := openDB(cfg.db, cfg.dialect)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	cfg.dialect = dialect
+
+	s := newSqlize(cfg)
+	if err := s.Baseline(db, name); err != nil {
+		return err
+	}
+
+	fmt.Fprintf(stdout, "wrote version 1 checksum %d\n", s.Checksum())
+	return nil
+}
+
 func cmdStatus(args []string, stdout io.Writer) error {
 	cfg, err := parseConfig("status", args, false)
 	if err != nil {
@@ -147,10 +187,15 @@ func cmdStatus(args []string, stdout io.Writer) error {
 	}
 	cfg = inferDialect(cfg)
 
+	hasMigrations := false
+	if _, statErr := os.Stat(cfg.migrations); statErr == nil {
+		hasMigrations = true
+	}
+	modelsPath, hasModels := resolveModels(cfg.models)
+
 	folder := newSqlize(cfg)
 	var current sqlize.MigrationVersion
-	if _, statErr := os.Stat(cfg.migrations); statErr == nil {
-		var err error
+	if hasMigrations {
 		current, err = folder.CurrentVersion()
 		if err != nil {
 			return err
@@ -159,8 +204,15 @@ func cmdStatus(args []string, stdout io.Writer) error {
 
 	fmt.Fprintf(stdout, "version: %d\n", current.Version)
 	fmt.Fprintf(stdout, "checksum: %d\n", current.Checksum)
+	fmt.Fprintf(stdout, "models: %s\n", presentLabel(hasModels))
+	fmt.Fprintf(stdout, "migrations: %s\n", presentLabel(hasMigrations))
+	if cfg.db == "" {
+		fmt.Fprintln(stdout, "database: skipped")
+	} else {
+		fmt.Fprintln(stdout, "database: present")
+	}
 
-	if _, statErr := os.Stat(cfg.migrations); statErr == nil {
+	if hasMigrations {
 		if err := folder.FromMigrationFolder(); err != nil {
 			return err
 		}
@@ -173,24 +225,21 @@ func cmdStatus(args []string, stdout io.Writer) error {
 		fmt.Fprintln(stdout, "folder_drift: missing")
 	}
 
-	if modelsPath, ok := resolveModels(cfg.models); ok {
-		latest := newSqlize(cfg)
-		if err := latest.FromSQLPath(modelsPath); err != nil {
+	if hasModels {
+		models := newSqlize(cfg)
+		if err := loadModels(models, cfg, modelsPath); err != nil {
 			return err
 		}
 		migrated := newSqlize(cfg)
 		if err := loadMigrations(migrated, cfg.migrations); err != nil {
 			return err
 		}
-		if err := latest.Diff(*migrated); err != nil {
+		plan, err := schemaPlan(models, migrated)
+		if err != nil {
 			return err
 		}
-		plan := latest.Plan()
-		if plan.Empty() {
-			fmt.Fprintln(stdout, "pending: none")
-		} else {
-			fmt.Fprintf(stdout, "pending: %d\n", len(plan.Up))
-		}
+		printCompare(stdout, "pending", plan, "none")
+		printCompare(stdout, "models_migrations", plan, "ok")
 	}
 
 	if cfg.db == "" {
@@ -219,23 +268,65 @@ func cmdStatus(args []string, stdout io.Writer) error {
 		return err
 	}
 
-	if _, statErr := os.Stat(cfg.migrations); statErr == nil {
+	var driftErr error
+	if hasMigrations {
 		migrated := newSqlize(cfg)
 		if err := loadMigrations(migrated, cfg.migrations); err != nil {
 			return err
 		}
-		if err := live.Diff(*migrated); err != nil {
+		againstDB := newSqlize(cfg)
+		if err := againstDB.FromDatabase(db); err != nil {
 			return err
 		}
-		if live.Plan().Empty() {
+		plan, err := schemaPlan(againstDB, migrated)
+		if err != nil {
+			return err
+		}
+		if plan.Empty() {
 			fmt.Fprintln(stdout, "database_drift: ok")
+			fmt.Fprintln(stdout, "database_migrations: ok")
 		} else {
-			fmt.Fprintf(stdout, "database_drift: %d changes\n", len(live.Plan().Up))
-			return errors.New("database schema does not match migrations")
+			fmt.Fprintf(stdout, "database_drift: %d changes\n", len(plan.Up))
+			fmt.Fprintf(stdout, "database_migrations: %d changes\n", len(plan.Up))
+			driftErr = errors.New("database schema does not match migrations")
 		}
 	}
 
-	return nil
+	if hasModels {
+		desired := newSqlize(cfg)
+		if err := loadModels(desired, cfg, modelsPath); err != nil {
+			return err
+		}
+		plan, err := schemaPlan(desired, live)
+		if err != nil {
+			return err
+		}
+		printCompare(stdout, "models_database", plan, "ok")
+	}
+
+	return driftErr
+}
+
+func presentLabel(ok bool) string {
+	if ok {
+		return "present"
+	}
+	return "missing"
+}
+
+func schemaPlan(desired, current *sqlize.Sqlize) (element.Plan, error) {
+	if err := desired.Diff(*current); err != nil {
+		return element.Plan{}, err
+	}
+	return desired.Plan(), nil
+}
+
+func printCompare(stdout io.Writer, key string, plan element.Plan, empty string) {
+	if plan.Empty() {
+		fmt.Fprintf(stdout, "%s: %s\n", key, empty)
+		return
+	}
+	fmt.Fprintf(stdout, "%s: %d\n", key, len(plan.Up))
 }
 
 func parseConfig(name string, args []string, withSources bool) (config, error) {
@@ -256,14 +347,16 @@ func parseConfigRest(name string, args []string, withSources bool) (config, []st
 		models:     "models",
 		from:       "migrations",
 		to:         "models",
+		layout:     "migrate",
 	}
 
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&cfg.dialect, "dialect", cfg.dialect, "mysql, postgres, sqlite, sqlserver")
 	fs.StringVar(&cfg.migrations, "migrations", cfg.migrations, "migration folder")
-	fs.StringVar(&cfg.models, "models", cfg.models, "desired schema SQL file or folder")
+	fs.StringVar(&cfg.models, "models", cfg.models, "desired schema Go package, SQL file, or folder")
 	fs.StringVar(&cfg.db, "db", "", "database DSN")
+	fs.StringVar(&cfg.layout, "layout", cfg.layout, "migrate or goose")
 	fs.BoolVar(&cfg.comment, "comment", false, "generate comments")
 	if withSources {
 		fs.StringVar(&cfg.from, "from", cfg.from, "current source: migrations, models, db, or a path")
@@ -303,7 +396,7 @@ func reorderFlags(args []string) []string {
 
 func needsValue(flagName string) bool {
 	switch strings.TrimLeft(flagName, "-") {
-	case "dialect", "migrations", "models", "from", "to", "db":
+	case "dialect", "migrations", "models", "from", "to", "db", "layout":
 		return true
 	default:
 		return false
@@ -335,7 +428,7 @@ func loadSource(s *sqlize.Sqlize, cfg config, source string) error {
 		if !ok {
 			return fmt.Errorf("models source not found: %s", cfg.models)
 		}
-		return s.FromSQLPath(path)
+		return loadModels(s, cfg, path)
 	case "db", "database":
 		if cfg.db == "" {
 			return errors.New("db source requires --db")
@@ -354,7 +447,7 @@ func loadSource(s *sqlize.Sqlize, cfg config, source string) error {
 		if info.IsDir() && hasMigrationFiles(source) {
 			return loadMigrations(s, source)
 		}
-		return s.FromSQLPath(source)
+		return loadModels(s, cfg, source)
 	}
 }
 
@@ -387,6 +480,10 @@ func resolveModels(path string) (string, bool) {
 
 func hasMigrationFiles(path string) bool {
 	files, err := utils.ListPath(path, ".up.sql")
+	if err == nil && len(files) > 0 {
+		return true
+	}
+	files, err = utils.ListGoosePath(path)
 	return err == nil && len(files) > 0
 }
 
@@ -397,6 +494,9 @@ func newSqlize(cfg config) *sqlize.Sqlize {
 	}
 	if cfg.comment {
 		opts = append(opts, sqlize.WithCommentGenerate())
+	}
+	if strings.EqualFold(cfg.layout, "goose") {
+		opts = append(opts, sqlize.WithGoose())
 	}
 	return sqlize.NewSqlize(opts...)
 }

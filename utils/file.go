@@ -20,6 +20,30 @@ func ListPath(path string, suffix string) ([]string, error) {
 	return glob(path, suffix)
 }
 
+// ListGoosePath returns goose SQL migration files in replay order.
+func ListGoosePath(path string) ([]string, error) {
+	files, err := glob(path, ".sql")
+	if err != nil {
+		return nil, err
+	}
+
+	gooseFiles := make([]string, 0, len(files))
+	for _, file := range files {
+		if IsGooseFile(file) {
+			gooseFiles = append(gooseFiles, file)
+		}
+	}
+	return gooseFiles, nil
+}
+
+// IsGooseFile reports whether path is a goose SQL migration file.
+func IsGooseFile(path string) bool {
+	name := filepath.Base(path)
+	return strings.HasSuffix(name, ".sql") &&
+		!strings.HasSuffix(name, ".up.sql") &&
+		!strings.HasSuffix(name, ".down.sql")
+}
+
 // ReadPath ...
 func ReadPath(path string, suffix string) ([]string, error) {
 	files, err := glob(path, suffix)

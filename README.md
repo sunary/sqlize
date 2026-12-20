@@ -25,6 +25,7 @@ go install github.com/sunary/sqlize/cmd@latest
 sqlize diff --from migrations --to models
 sqlize plan
 sqlize generate add_users_email
+sqlize baseline --db $DSN
 sqlize status --db $DSN
 ```
 
@@ -33,11 +34,12 @@ sqlize status --db $DSN
 | `diff` | Print migration SQL between two sources |
 | `plan` | Print structured changes |
 | `generate` | Write the next sequential up/down files |
-| `status` | Report version, checksum, pending changes, and drift |
+| `baseline` | Snapshot a live database into the first migration |
+| `status` | Compare models, migrations, and `--db` in one report |
 
-`models` is a SQL file or a folder of `.sql` files. `migrations` is the migration folder. `status --db` compares the live database with that folder.
+`models` is a Go package of exported structs, a SQL file, or a folder of `.sql` files. `migrations` is the migration folder. `status` reports version and checksum, then compares every available pair: models vs migrations (`pending`), database vs migrations (`database_drift`), and models vs database (`models_database`).
 
-Useful flags: `--dialect mysql|postgres|sqlite|sqlserver`, `--migrations`, `--models`, `--db`.
+Useful flags: `--dialect mysql|postgres|sqlite|sqlserver`, `--migrations`, `--models`, `--db`, `--layout migrate|goose`.
 
 ## Library
 
@@ -83,6 +85,7 @@ func main() {
 | `FromSQLPath` | SQL file or folder |
 | `FromMigrationFolder` | Migration history |
 | `FromDatabase` | Live database |
+| `Baseline` | Snapshot a live database into the first migration |
 
 ### Versions
 
@@ -93,7 +96,41 @@ Each generated migration has a sequential **version** for order and a **checksum
 - `WriteMigration(name)` writes `000001_name.up.sql` / `.down.sql`
 - `DetectDrift()` returns `ErrSchemaDrift` when the recorded checksum does not match replayed history
 
-Files are compatible with `golang-migrate/migrate`. Version SQL is stored in `schema_migrations(version, dirty)`.
+Default files use the `golang-migrate/migrate` layout: `000001_name.up.sql` and `000001_name.down.sql`. Version SQL is stored in `schema_migrations(version, dirty)`.
+
+## Integrate with golang-migrate
+
+Generate migrate files, then apply them with `migrate`:
+
+```bash
+sqlize generate add_users_email
+migrate -path migrations -database $DSN up
+```
+
+Library writes use the same layout by default:
+
+```golang
+sqlLatest.WriteMigration("add_users_email")
+```
+
+## Integrate with goose
+
+Write goose files with `--layout goose` or `sqlize.WithGoose()`:
+
+```bash
+sqlize generate add_users_email --layout goose
+goose -dir migrations mysql $DSN up
+```
+
+```golang
+latest := sqlize.NewSqlize(
+	sqlize.WithMigrationFolder("migrations/"),
+	sqlize.WithGoose(),
+)
+latest.WriteMigration("add_users_email")
+```
+
+Goose files are named `000001_add_users_email.sql` and contain `-- +goose Up` / `-- +goose Down`. Goose records versions in `goose_db_version`, so these files omit `schema_migrations` SQL. `FromMigrationFolder` reads both layouts.
 
 ## Options
 

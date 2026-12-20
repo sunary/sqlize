@@ -30,12 +30,16 @@ const (
 // ErrDialectMismatch is returned when Diff is called with two different SQL dialects.
 var ErrDialectMismatch = errors.New("unable to diff between two distinct dialects")
 
+// ErrBaselineExists is returned when Baseline is called on a folder that already has migrations.
+var ErrBaselineExists = errors.New("migration folder already has migrations")
+
 // Sqlize ...
 type Sqlize struct {
 	migrationFolder     string
 	migrationUpSuffix   string
 	migrationDownSuffix string
 	migrationTable      string
+	goose               bool
 	dialect             sqltemplates.SqlDialect
 	lowercase           bool
 	pluralTableName     bool
@@ -85,6 +89,7 @@ func NewSqlize(opts ...SqlizeOption) *Sqlize {
 		migrationUpSuffix:   o.migrationUpSuffix,
 		migrationDownSuffix: o.migrationDownSuffix,
 		migrationTable:      o.migrationTable,
+		goose:               o.goose,
 		dialect:             o.dialect,
 		lowercase:           o.lowercase,
 		pluralTableName:     o.pluralTableName,
@@ -123,12 +128,20 @@ func (s *Sqlize) FromString(sql string) error {
 
 // FromMigrationFolder load migration from folder `migrations`
 func (s *Sqlize) FromMigrationFolder() error {
-	sqls, err := utils.ReadPath(s.migrationFolder, s.migrationUpSuffix)
+	files, err := s.migrationFiles()
 	if err != nil {
 		return err
 	}
 
-	for _, sql := range sqls {
+	for _, file := range files {
+		content, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		sql := string(content)
+		if utils.IsGooseFile(file) {
+			sql = utils.GooseUpSQL(sql)
+		}
 		if err := s.FromString(sql); err != nil {
 			return err
 		}
@@ -137,6 +150,17 @@ func (s *Sqlize) FromMigrationFolder() error {
 	s.parser.ForgetTable(s.migrationTable)
 	s.rememberChecksum()
 	return nil
+}
+
+func (s Sqlize) migrationFiles() ([]string, error) {
+	files, err := utils.ListPath(s.migrationFolder, s.migrationUpSuffix)
+	if err != nil {
+		return nil, err
+	}
+	if len(files) > 0 {
+		return files, nil
+	}
+	return utils.ListGoosePath(s.migrationFolder)
 }
 
 // FromSQLPath load schema from a SQL file or a folder of .sql files.
@@ -284,6 +308,11 @@ func (s Sqlize) writeFilesWithVersion(name string, ver int64, migUp, migDown str
 	fileName := utils.MigrationFileNameWithVersion(ver, name)
 	header := s.migrationHeader(ver)
 
+	if s.goose {
+		filePath := filepath.Join(s.migrationFolder, fileName+".sql")
+		return os.WriteFile(filePath, []byte(header+utils.GooseFile(migUp, migDown)), 0644)
+	}
+
 	filePath := filepath.Join(s.migrationFolder, fileName+s.migrationUpSuffix)
 	err := os.WriteFile(filePath, []byte(header+migUp), 0644)
 	if err != nil {
@@ -317,14 +346,40 @@ func (s Sqlize) WriteFilesVersion(name string, ver int64, dirty bool) error {
 // WriteFilesWithVersion create migration files with version
 func (s Sqlize) WriteFilesWithVersion(name string, ver int64, dirty bool) error {
 	plan := s.Plan()
-	return s.writeFilesWithVersion(name, ver,
-		plan.UpSQL()+"\n\n"+s.migrationUpVersion(ver, dirty),
-		plan.DownSQL()+"\n\n"+s.migrationDownVersion(ver))
+	up, down := plan.UpSQL(), plan.DownSQL()
+	if !s.goose {
+		up += "\n\n" + s.migrationUpVersion(ver, dirty)
+		down += "\n\n" + s.migrationDownVersion(ver)
+	}
+	return s.writeFilesWithVersion(name, ver, up, down)
 }
 
 // WriteMigration writes the next sequential version and records the schema checksum.
 func (s Sqlize) WriteMigration(name string) error {
 	return s.WriteFilesWithVersion(name, s.NextVersion(), false)
+}
+
+// Baseline snapshots a live database into the first migration.
+func (s *Sqlize) Baseline(db *sql.DB, name string) error {
+	if name == "" {
+		name = "baseline"
+	}
+	if err := os.MkdirAll(s.migrationFolder, 0755); err != nil {
+		return err
+	}
+
+	files, err := s.migrationFiles()
+	if err != nil {
+		return err
+	}
+	if len(files) > 0 {
+		return ErrBaselineExists
+	}
+
+	if err := s.FromDatabase(db); err != nil {
+		return err
+	}
+	return s.WriteFilesWithVersion(name, 1, false)
 }
 
 func (s Sqlize) migrationUpVersion(ver int64, dirty bool) string {
