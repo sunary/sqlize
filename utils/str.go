@@ -21,11 +21,20 @@ const (
 
 // MigrationFileName ...
 func MigrationFileName(name string) string {
+	return MigrationFileNameWithVersion(0, name)
+}
+
+// MigrationFileNameWithVersion builds a migration file prefix.
+// Version 0 keeps the legacy timestamp prefix. A positive version is sequential.
+func MigrationFileNameWithVersion(version int64, name string) string {
 	re, _ := regexp.Compile(`[^\w\d\s-_]`)
 	name = strings.ToLower(re.ReplaceAllString(name, ""))
 	name = strings.Replace(name, "  ", " ", -1)
 	name = strings.Replace(name, " ", "_", -1)
 	name = strings.Replace(name, "-", "_", -1)
+	if version > 0 {
+		return fmt.Sprintf("%06d_%s", version, name)
+	}
 	return fmt.Sprintf("%s_%s", time.Now().Format(defaultMigrationTimeFormat), name)
 }
 

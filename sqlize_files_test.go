@@ -54,6 +54,31 @@ func TestMigrationFiles(t *testing.T) {
 		assertMigration(t, loader, fixture(t, "mysql/person.up.sql"), "person")
 	})
 
+	t.Run(caseName(dialectMySQL, "replays in version order"), func(t *testing.T) {
+		dir := t.TempDir()
+		files := map[string]string{
+			"10_add_age.up.sql": "ALTER TABLE person ADD COLUMN age int(11);",
+			"2_create.up.sql":   "CREATE TABLE person (id int(11) PRIMARY KEY, name varchar(64));",
+			"1_ignore.down.sql": "DROP TABLE IF EXISTS person;",
+			".hidden.up.sql":    "CREATE TABLE hidden (id int(11));",
+			"readme.txt":        "not a migration",
+		}
+		for name, sql := range files {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(sql), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		s := newSqlize(t, sqlizeCase{dialect: dialectMySQL, migrationFolder: dir})
+		assertNoError(t, "FromMigrationFolder()", s.FromMigrationFolder())
+		assertSQL(t, "StringUp()", s.StringUp(), `
+CREATE TABLE person (
+ id   int(11) PRIMARY KEY,
+ name varchar(64),
+ age  int(11)
+);`)
+	})
+
 	t.Run(caseName(dialectMySQL, "read only folder"), func(t *testing.T) {
 		s := newSqlize(t, sqlizeCase{dialect: dialectMySQL, migrationFolder: "/"})
 		assertNoError(t, "FromObjects()", s.FromObjects(person{}))

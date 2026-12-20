@@ -1,6 +1,10 @@
 package sqlize_test
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/sunary/sqlize"
+)
 
 func TestDiff(t *testing.T) {
 	hotel := hotelModel()
@@ -26,9 +30,21 @@ func TestDiff(t *testing.T) {
 			current := newSqlize(t, sqlizeCase{dialect: dialectMySQL})
 			assertNoError(t, "FromString()", current.FromString(fixture(t, tt.old)))
 
-			latest.Diff(*current)
+			assertNoError(t, "Diff()", latest.Diff(*current))
 			assertSQL(t, "StringUp()", latest.StringUp(), fixture(t, tt.up))
 			assertSQL(t, "StringDown()", latest.StringDown(), fixture(t, tt.down))
 		})
 	}
+
+	t.Run("dialect mismatch", func(t *testing.T) {
+		latest := newSqlize(t, sqlizeCase{dialect: dialectMySQL})
+		assertNoError(t, "FromObjects()", latest.FromObjects(person{}))
+
+		current := newSqlize(t, sqlizeCase{dialect: dialectPostgres})
+		assertNoError(t, "FromObjects()", current.FromObjects(person{}))
+
+		if err := latest.Diff(*current); err != sqlize.ErrDialectMismatch {
+			t.Fatalf("Diff() error = %v, expected %v", err, sqlize.ErrDialectMismatch)
+		}
+	})
 }

@@ -18,3 +18,5 @@ CREATE TABLE "table_with_all_types" (
  "tab_escape"          TEXT DEFAULT "Column1\\tColumn2",
  "unicode_escape"      TEXT DEFAULT "Unicode: \\u263A"
 );
+CREATE INDEX "idx_name" ON "table_with_all_types"("name");
+CREATE INDEX "idx_unique_number_is_active" ON "table_with_all_types"("unique_number", "is_active");

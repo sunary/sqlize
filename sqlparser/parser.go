@@ -29,8 +29,10 @@ func (p *Parser) Parser(sql string) error {
 	case sqltemplates.SqliteDialect:
 		return p.ParserSqlite(sql)
 
+	case sqltemplates.SqlserverDialect:
+		return p.ParserSqlserver(sql)
+
 	default:
-		// TODO: mysql parser is default for remaining dialects
 		return p.ParserMysql(sql)
 	}
 }
@@ -40,17 +42,27 @@ func (p *Parser) HashValue() int64 {
 	return p.Migration.HashValue()
 }
 
+// ForgetTable removes a loaded table without generating a drop.
+func (p *Parser) ForgetTable(name string) {
+	p.Migration.ForgetTable(name)
+}
+
 // Diff differ between 2 migrations
 func (p *Parser) Diff(old Parser) {
 	p.Migration.Diff(old.Migration)
 }
 
+// Plan returns the structured migration plan.
+func (p Parser) Plan() element.Plan {
+	return p.Migration.Plan()
+}
+
 // MigrationUp migration up
 func (p Parser) MigrationUp() string {
-	return p.Migration.MigrationUp()
+	return p.Plan().UpSQL()
 }
 
 // MigrationDown migration down
 func (p Parser) MigrationDown() string {
-	return p.Migration.MigrationDown()
+	return p.Plan().DownSQL()
 }

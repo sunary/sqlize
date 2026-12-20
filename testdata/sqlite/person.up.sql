@@ -5,3 +5,4 @@ CREATE TABLE person (
  is_female  INTEGER,
  created_at TEXT DEFAULT "CURRENT_TIMESTAMP"
 );
+CREATE UNIQUE INDEX idx_name_age ON person(name, age);

@@ -20,4 +20,10 @@ func TestHashValue(t *testing.T) {
 	if hotelHash := hashOf(t, hotelModel()); hotelHash == personHash {
 		t.Errorf("HashValue() hotel collided with person: %d", hotelHash)
 	}
+
+	s := newSqlize(t, sqlizeCase{dialect: dialectMySQL})
+	assertNoError(t, "FromObjects()", s.FromObjects(person{}))
+	if s.Checksum() != s.HashValue() {
+		t.Errorf("Checksum() = %d, HashValue() = %d", s.Checksum(), s.HashValue())
+	}
 }
