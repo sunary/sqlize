@@ -2,6 +2,7 @@ package sqlize
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,6 +22,9 @@ const (
 	emptyMigration = "/* empty */"
 )
 
+// ErrDialectMismatch is returned when Diff is called with two different SQL dialects.
+var ErrDialectMismatch = errors.New("unable to diff between two distinct dialects")
+
 // Sqlize ...
 type Sqlize struct {
 	migrationFolder     string
@@ -32,6 +36,8 @@ type Sqlize struct {
 	pluralTableName     bool
 	sqlBuilder          *sqlbuilder.SqlBuilder
 	parser              *sqlparser.Parser
+	checksum            int64
+	checksumReady       bool
 }
 
 // NewSqlize ...
@@ -103,7 +109,11 @@ func (s *Sqlize) FromObjects(objs ...interface{}) error {
 
 // FromString load migration from sql
 func (s *Sqlize) FromString(sql string) error {
-	return s.parser.Parser(sql)
+	if err := s.parser.Parser(sql); err != nil {
+		return err
+	}
+	s.rememberChecksum()
+	return nil
 }
 
 // FromMigrationFolder load migration from folder `migrations`
@@ -119,26 +129,39 @@ func (s *Sqlize) FromMigrationFolder() error {
 		}
 	}
 
+	s.parser.ForgetTable(s.migrationTable)
+	s.rememberChecksum()
 	return nil
 }
 
-// HashValue ...
+// HashValue returns the current schema checksum.
 func (s Sqlize) HashValue() int64 {
 	return s.parser.HashValue()
 }
 
+func (s *Sqlize) rememberChecksum() {
+	s.checksum = s.parser.HashValue()
+	s.checksumReady = true
+}
+
 // Diff differ between 2 migrations
-func (s Sqlize) Diff(old Sqlize) {
+func (s Sqlize) Diff(old Sqlize) error {
 	if s.dialect != old.dialect {
-		panic("unable to differentiate between two distinct dialects.")
+		return ErrDialectMismatch
 	}
 
 	s.parser.Diff(*old.parser)
+	return nil
+}
+
+// Plan returns structured schema changes before SQL is rendered or written.
+func (s Sqlize) Plan() element.Plan {
+	return s.parser.Plan()
 }
 
 // StringUp migration up
 func (s Sqlize) StringUp() string {
-	return s.parser.MigrationUp()
+	return s.Plan().UpSQL()
 }
 
 // StringUpWithVersion migration up with version
@@ -148,7 +171,7 @@ func (s Sqlize) StringUpWithVersion(ver int64, dirty bool) string {
 
 // StringDown migration down
 func (s Sqlize) StringDown() string {
-	return s.parser.MigrationDown()
+	return s.Plan().DownSQL()
 }
 
 // StringDownWithVersion migration down with version
@@ -157,6 +180,10 @@ func (s Sqlize) StringDownWithVersion(ver int64) string {
 }
 
 func (s Sqlize) writeFiles(name, migUp, migDown string) error {
+	return s.writeFilesWithVersion(name, 0, migUp, migDown)
+}
+
+func (s Sqlize) writeFilesWithVersion(name string, ver int64, migUp, migDown string) error {
 	if migUp == "" && migDown == "" {
 		return nil
 	}
@@ -169,17 +196,18 @@ func (s Sqlize) writeFiles(name, migUp, migDown string) error {
 		migDown = emptyMigration
 	}
 
-	fileName := utils.MigrationFileName(name)
+	fileName := utils.MigrationFileNameWithVersion(ver, name)
+	header := s.migrationHeader(ver)
 
 	filePath := filepath.Join(s.migrationFolder, fileName+s.migrationUpSuffix)
-	err := os.WriteFile(filePath, []byte(genDescription+migUp), 0644)
+	err := os.WriteFile(filePath, []byte(header+migUp), 0644)
 	if err != nil {
 		return err
 	}
 
 	if s.migrationDownSuffix != "" && s.migrationDownSuffix != s.migrationUpSuffix {
 		filePath := filepath.Join(s.migrationFolder, fileName+s.migrationDownSuffix)
-		err := os.WriteFile(filePath, []byte(genDescription+migDown), 0644)
+		err := os.WriteFile(filePath, []byte(header+migDown), 0644)
 		if err != nil {
 			return err
 		}
@@ -190,23 +218,28 @@ func (s Sqlize) writeFiles(name, migUp, migDown string) error {
 
 // WriteFiles create migration files
 func (s Sqlize) WriteFiles(name string) error {
-	return s.writeFiles(name,
-		s.StringUp(),
-		s.StringDown())
+	plan := s.Plan()
+	return s.writeFiles(name, plan.UpSQL(), plan.DownSQL())
 }
 
 // WriteFilesVersion create migration version only
 func (s Sqlize) WriteFilesVersion(name string, ver int64, dirty bool) error {
-	return s.writeFiles(name,
+	return s.writeFilesWithVersion(name, ver,
 		s.migrationUpVersion(ver, dirty),
 		s.migrationDownVersion(ver))
 }
 
 // WriteFilesWithVersion create migration files with version
 func (s Sqlize) WriteFilesWithVersion(name string, ver int64, dirty bool) error {
-	return s.writeFiles(name,
-		s.StringUp()+"\n\n"+s.migrationUpVersion(ver, dirty),
-		s.StringDown()+"\n\n"+s.migrationDownVersion(ver))
+	plan := s.Plan()
+	return s.writeFilesWithVersion(name, ver,
+		plan.UpSQL()+"\n\n"+s.migrationUpVersion(ver, dirty),
+		plan.DownSQL()+"\n\n"+s.migrationDownVersion(ver))
+}
+
+// WriteMigration writes the next sequential version and records the schema checksum.
+func (s Sqlize) WriteMigration(name string) error {
+	return s.WriteFilesWithVersion(name, s.NextVersion(), false)
 }
 
 func (s Sqlize) migrationUpVersion(ver int64, dirty bool) string {

@@ -65,17 +65,24 @@ func main() {
 	if err != nil {
 		log.Fatal("sqlize FromObjects", err)
 	}
-	sqlVersion := sqlLatest.HashValue()
+	sqlVersion := sqlLatest.NextVersion()
+	sqlChecksum := sqlLatest.Checksum()
 
 	sqlMigrated := sqlize.NewSqlize(sqlize.WithMigrationFolder(migrationFolder))
 	err = sqlMigrated.FromMigrationFolder()
 	if err != nil {
 		log.Fatal("sqlize FromMigrationFolder", err)
 	}
+	if err = sqlMigrated.DetectDrift(); err != nil {
+		log.Fatal("sqlize DetectDrift", err)
+	}
 
-	sqlLatest.Diff(*sqlMigrated)
+	if err = sqlLatest.Diff(*sqlMigrated); err != nil {
+		log.Fatal("sqlize Diff", err)
+	}
 
 	fmt.Println("sql version", sqlVersion)
+	fmt.Println("sql checksum", sqlChecksum)
 	fmt.Println("\n### migration up")
 	fmt.Println(sqlLatest.StringUp())
 	fmt.Println("\n### migration down")

@@ -7,7 +7,6 @@ import (
 
 	"github.com/pingcap/tidb/pkg/parser/ast"
 	"github.com/sunary/sqlize/sqltemplates"
-	"github.com/sunary/sqlize/utils"
 )
 
 var (
@@ -50,6 +49,20 @@ func (m *Migration) AddTable(tb Table) {
 	}
 
 	m.Tables[id] = tb
+}
+
+// ForgetTable removes a loaded table without generating a drop.
+func (m *Migration) ForgetTable(tbName string) {
+	id := m.getIndexTable(tbName)
+	if id == -1 {
+		return
+	}
+
+	m.Tables = append(m.Tables[:id], m.Tables[id+1:]...)
+	delete(m.tableIndexes, tbName)
+	for i := id; i < len(m.Tables); i++ {
+		m.tableIndexes[m.Tables[i].Name] = i
+	}
 }
 
 // RemoveTable ...
@@ -274,60 +287,10 @@ func (m Migration) HashValue() int64 {
 
 // MigrationUp ...
 func (m Migration) MigrationUp() string {
-	strTables := make([]string, 0)
-	for i := range m.Tables {
-		if m.Tables[i].Name == utils.DefaultMigrationTable {
-			continue
-		}
-
-		m.Tables[i].Arrange()
-
-		strTb := make([]string, 0)
-		mCols, dropCols := m.Tables[i].MigrationColumnUp()
-		if len(mCols) > 0 {
-			strTb = append(strTb, strings.Join(mCols, "\n"))
-		}
-		if mIdxs := m.Tables[i].MigrationIndexUp(dropCols); len(mIdxs) > 0 {
-			strTb = append(strTb, strings.Join(mIdxs, "\n"))
-		}
-		if mFks := m.Tables[i].MigrationForeignKeyUp(dropCols); len(mFks) > 0 {
-			strTb = append(strTb, strings.Join(mFks, "\n"))
-		}
-
-		if len(strTb) > 0 {
-			strTables = append(strTables, strings.Join(strTb, "\n"))
-		}
-	}
-
-	return strings.Join(strTables, "\n\n")
+	return m.Plan().UpSQL()
 }
 
 // MigrationDown ...
 func (m Migration) MigrationDown() string {
-	strTables := make([]string, 0)
-	for i := range m.Tables {
-		if m.Tables[i].Name == utils.DefaultMigrationTable {
-			continue
-		}
-
-		m.Tables[i].Arrange()
-
-		strTb := make([]string, 0)
-		mCols, dropCols := m.Tables[i].MigrationColumnDown()
-		if len(mCols) > 0 {
-			strTb = append(strTb, strings.Join(mCols, "\n"))
-		}
-		if mIdxs := m.Tables[i].MigrationIndexDown(dropCols); len(mIdxs) > 0 {
-			strTb = append(strTb, strings.Join(mIdxs, "\n"))
-		}
-		if mFks := m.Tables[i].MigrationForeignKeyDown(dropCols); len(mFks) > 0 {
-			strTb = append(strTb, strings.Join(mFks, "\n"))
-		}
-
-		if len(strTb) > 0 {
-			strTables = append(strTables, strings.Join(strTb, "\n"))
-		}
-	}
-
-	return strings.Join(strTables, "\n\n")
+	return m.Plan().DownSQL()
 }

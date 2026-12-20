@@ -8,6 +8,7 @@ func TestFromString(t *testing.T) {
 		dialect dialect
 		sql     func(t *testing.T) string
 		up      string
+		down    string
 		table   string
 	}{
 		{
@@ -38,7 +39,14 @@ func TestFromString(t *testing.T) {
 			dialect: dialectSQLite,
 			sql:     func(t *testing.T) string { return fixture(t, "sqlite/two_tables.sql") },
 			up:      "sqlite/two_tables.up.sql",
-			table:   `"table_a"`,
+			down:    "sqlite/two_tables.down.sql",
+		},
+		{
+			name:    "person",
+			dialect: dialectSQLServer,
+			sql:     func(t *testing.T) string { return fixture(t, "sqlserver/person.tsql.sql") },
+			up:      "sqlserver/person.up.sql",
+			table:   "person",
 		},
 	}
 
@@ -46,6 +54,11 @@ func TestFromString(t *testing.T) {
 		t.Run(caseName(tt.dialect, tt.name), func(t *testing.T) {
 			s := newSqlize(t, sqlizeCase{dialect: tt.dialect})
 			assertNoError(t, "FromString()", s.FromString(tt.sql(t)))
+			if tt.down != "" {
+				assertSQL(t, "StringUp()", s.StringUp(), fixture(t, tt.up))
+				assertSQL(t, "StringDown()", s.StringDown(), fixture(t, tt.down))
+				return
+			}
 			assertMigration(t, s, fixture(t, tt.up), tt.table)
 		})
 	}

@@ -12,13 +12,18 @@ import (
 func (p *Parser) ParserSqlite(sql string) error {
 	ps := sqlite.NewParser(strings.NewReader(sql))
 
-	node, err := ps.ParseStatement()
+	stmts, err := ps.ParseStatements()
 	if err != nil {
 		return err
 	}
 
-	_, err = sqlite.Walk(p, node)
-	return err
+	for _, stmt := range stmts {
+		if _, err = sqlite.Walk(p, stmt); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 /*
