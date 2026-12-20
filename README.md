@@ -4,168 +4,131 @@
 
 English | [中文](README_zh.md)
 
-## Purpose
-
-**SQLize** generates database migrations by comparing two schema sources: your **Go structs** (desired state) and your **existing migrations** (current state). Instead of writing migration SQL by hand, you define models in Go and SQLize produces the `ALTER TABLE`, `CREATE TABLE`, and related statements needed to bring your database up to date.
-
-### What problem does it solve?
-
-- **Manual migrations are error-prone** — Easy to forget columns, indexes, or foreign keys when writing `ALTER TABLE` by hand
-- **Schema drift** — Go models and the database can get out of sync over time
-- **Boilerplate** — Repetitive work creating up/down migrations for every schema change
-
-### How it works
-
-1. **Desired state** — Load schema from your Go structs (via `FromObjects`)
-2. **Current state** — Load schema from your migration folder (via `FromMigrationFolder`)
-3. **Diff** — SQLize compares them and computes the changes
-4. **Output** — Get migration SQL (`StringUp` / `StringDown`) or write files directly (`WriteFilesWithVersion`)
+SQLize generates and manages database migrations by comparing schema sources: Go structs, SQL files, migration folders, and live databases.
 
 ```
-Go structs (desired)  ──┐
-                       ├──► Diff ──► Migration SQL (up/down)
-Migration files (current) ─┘
+desired schema  ──┐
+                  ├──► Diff ──► Plan ──► up/down SQL
+current schema  ──┘
 ```
 
-## Features
-
-- **Multi-database**: MySQL, PostgreSQL, SQLite, SQL Server
-- **ORM-friendly**: Works with struct tags (`sql`, `gorm`), compatible with `golang-migrate/migrate`
-- **Schema export**: Avro Schema (MySQL), ERD diagrams (MermaidJS)
-
-## Installation
+## Install
 
 ```bash
 go get github.com/sunary/sqlize
+go install github.com/sunary/sqlize/cmd@latest
 ```
 
-## Quick Start
+## CLI
+
+```bash
+sqlize diff --from migrations --to models
+sqlize plan
+sqlize generate add_users_email
+sqlize status --db $DSN
+```
+
+| Command | Purpose |
+| --- | --- |
+| `diff` | Print migration SQL between two sources |
+| `plan` | Print structured changes |
+| `generate` | Write the next sequential up/down files |
+| `status` | Report version, checksum, pending changes, and drift |
+
+`models` is a SQL file or a folder of `.sql` files. `migrations` is the migration folder. `status --db` compares the live database with that folder.
+
+Useful flags: `--dialect mysql|postgres|sqlite|sqlserver`, `--migrations`, `--models`, `--db`.
+
+## Library
 
 ```golang
 package main
 
 import (
-	"fmt"
 	"log"
-	"os"
 
 	"github.com/sunary/sqlize"
 )
 
 func main() {
-	migrationFolder := "migrations/"
-	sqlLatest := sqlize.NewSqlize(
-		sqlize.WithSqlTag("sql"),
-		sqlize.WithMigrationFolder(migrationFolder),
-		sqlize.WithCommentGenerate(),
-	)
-
-	ms := YourModels() // Return your Go models
-	err := sqlLatest.FromObjects(ms...)
-	if err != nil {
-		log.Fatal("sqlize FromObjects", err)
-	}
-	sqlVersion := sqlLatest.NextVersion()
-	sqlChecksum := sqlLatest.Checksum()
-
-	sqlMigrated := sqlize.NewSqlize(sqlize.WithMigrationFolder(migrationFolder))
-	err = sqlMigrated.FromMigrationFolder()
-	if err != nil {
-		log.Fatal("sqlize FromMigrationFolder", err)
-	}
-	if err = sqlMigrated.DetectDrift(); err != nil {
-		log.Fatal("sqlize DetectDrift", err)
+	folder := "migrations/"
+	latest := sqlize.NewSqlize(sqlize.WithMigrationFolder(folder))
+	if err := latest.FromObjects(YourModels()...); err != nil {
+		log.Fatal(err)
 	}
 
-	if err = sqlLatest.Diff(*sqlMigrated); err != nil {
-		log.Fatal("sqlize Diff", err)
+	current := sqlize.NewSqlize(sqlize.WithMigrationFolder(folder))
+	if err := current.FromMigrationFolder(); err != nil {
+		log.Fatal(err)
+	}
+	if err := current.DetectDrift(); err != nil {
+		log.Fatal(err)
+	}
+	if err := latest.Diff(*current); err != nil {
+		log.Fatal(err)
 	}
 
-	fmt.Println("sql version", sqlVersion)
-	fmt.Println("sql checksum", sqlChecksum)
-	fmt.Println("\n### migration up")
-	fmt.Println(sqlLatest.StringUp())
-	fmt.Println("\n### migration down")
-	fmt.Println(sqlLatest.StringDown())
-
-	if len(os.Args) > 1 {
-		err = sqlLatest.WriteFilesWithVersion(os.Args[1], sqlVersion, false)
-		if err != nil {
-			log.Fatal("sqlize WriteFilesWithVersion", err)
-		}
+	if err := latest.WriteMigration("add_users_email"); err != nil {
+		log.Fatal(err)
 	}
 }
 ```
 
-## Conventions
+### Sources
 
-### Default Behaviors
+| Method | Source |
+| --- | --- |
+| `FromObjects` | Go structs |
+| `FromString` | SQL text |
+| `FromSQLPath` | SQL file or folder |
+| `FromMigrationFolder` | Migration history |
+| `FromDatabase` | Live database |
 
-- Database: `mysql` (use `sqlize.WithPostgresql()`, `sqlize.WithSqlite()`, etc.)
-- SQL syntax: Uppercase (use `sqlize.WithSqlLowercase()` for lowercase)
-- Table naming: Singular (use `sqlize.WithPluralTableName()` for plural)
-- Comment generation: `sqlize.WithCommentGenerate()`
+### Versions
 
-### SQL Tag Options
+Each generated migration has a sequential **version** for order and a **checksum** for drift detection.
 
-- Format: Supports both `snake_case` and `camelCase` (e.g., `sql:"primary_key"` equals `sql:"primaryKey"`)
-- Custom column: `sql:"column:column_name"`
-- Primary key: `sql:"primary_key"`
-- Foreign key: `sql:"foreign_key:user_id;references:user_id"`
-- Auto increment: `sql:"auto_increment"`
-- Default value: `sql:"default:CURRENT_TIMESTAMP"`
-- Override datatype: `sql:"type:VARCHAR(64)"`
-- Ignore field: `sql:"-"`
+- `NextVersion()` returns the next sequential number
+- `Checksum()` returns the schema hash captured at load time
+- `WriteMigration(name)` writes `000001_name.up.sql` / `.down.sql`
+- `DetectDrift()` returns `ErrSchemaDrift` when the recorded checksum does not match replayed history
 
-### Indexing
+Files are compatible with `golang-migrate/migrate`. Version SQL is stored in `schema_migrations(version, dirty)`.
 
-- Basic index: `sql:"index"`
-- Custom index name: `sql:"index:idx_col_name"`
-- Unique index: `sql:"unique"`
-- Custom unique index: `sql:"unique:idx_name"`
-- Composite index: `sql:"index_columns:col1,col2"` (includes unique index and primary key)
-- Index type: `sql:"index_type:btree"`
+## Options
 
-### Embedded Structs
+- Dialect: MySQL by default; `WithPostgresql()`, `WithSqlite()`, `WithSqlserver()`
+- `WithSqlLowercase()` for lowercase SQL
+- `WithPluralTableName()` for plural table names
+- `WithCommentGenerate()` to emit column comments
+- `WithSqlTag("gorm")` to read a different struct tag
 
-- Use `sql:"embedded"` or `sql:"squash"`
-- Cannot be a pointer
-- Supports prefix: `sql:"embedded_prefix:base_"`
-- Fields have lowest order, except for primary key (always first)
+## Struct tags
 
-### Data Types
+Tags accept `snake_case` and `camelCase`.
 
-- MySQL data types are implicitly changed:
+| Tag | Meaning |
+| --- | --- |
+| `sql:"-"` | Ignore field |
+| `sql:"column:name"` | Column name |
+| `sql:"type:VARCHAR(64)"` | Column type |
+| `sql:"primary_key"` | Primary key |
+| `sql:"auto_increment"` | Auto increment |
+| `sql:"default:CURRENT_TIMESTAMP"` | Default value |
+| `sql:"index"` / `sql:"unique"` | Index |
+| `sql:"index:idx_name"` | Named index |
+| `sql:"index_columns:a,b"` | Composite index |
+| `sql:"foreign_key:user_id;references:user_id"` | Foreign key |
+| `sql:"embedded"` / `sql:"squash"` | Embed struct |
+| `sql:"embedded_prefix:base_"` | Embed with prefix |
 
-```sql
-TINYINT => tinyint(4)
-INT     => int(11)
-BIGINT  => bigint(20)
-```
+MySQL integer types are widened: `TINYINT` → `tinyint(4)`, `INT` → `int(11)`, `BIGINT` → `bigint(20)`.
 
-- Pointer values must be declared in the struct or predefined data types:
+Pointer fields need a concrete type, for example `*time.Time` with `sql:"type:DATETIME"`, or `sql.NullTime`.
+
+## Export
 
 ```golang
-// your struct
-type Record struct {
-	ID        int
-	DeletedAt *time.Time
-}
-
-// =>
-// the struct is declared with a value
-now := time.Now()
-Record{DeletedAt: &now}
-
-// or predefined data type
-type Record struct {
-	ID        int
-	DeletedAt *time.Time `sql:"type:DATETIME"`
-}
-
-// or using struct supported by "database/sql"
-type Record struct {
-	ID        int
-	DeletedAt sql.NullTime
-}
+sqlize.MermaidJsErd()  // ERD
+sqlize.AvroSchema()    // MySQL only
 ```
